@@ -264,7 +264,8 @@
 .den-prompt-bar__input:disabled,
 .den-prompt-bar__field:has(> .den-prompt-bar__input:disabled),
 .den-prompt-bar__submit:disabled,
-.den-mode-select:disabled {
+.den-mode-select:disabled,
+.den-model-select:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
@@ -283,9 +284,47 @@
 }
 
 .den-mode-select:hover,
-.den-mode-select:focus-visible {
+.den-mode-select:focus-visible,
+.den-model-select:hover,
+.den-model-select:focus-visible {
   color: var(--den-fg);
   border-color: var(--den-accent);
+}
+
+/* Sélecteur de modèle (DEN-64) : même chrome que le mode, badge et erreur dessous. */
+.den-model {
+  display: flex;
+  flex-direction: column;
+  gap: var(--den-space-1);
+}
+
+.den-model-select {
+  padding: var(--den-space-1) var(--den-space-2);
+  border: 1px solid var(--den-edge, var(--den-border));
+  border-radius: var(--den-radius);
+  background: var(--den-glass-2, var(--den-bg-surface));
+  color: var(--den-fg-secondary);
+  font-family: var(--den-font-sans);
+  font-size: 0.85em;
+  cursor: pointer;
+}
+
+.den-model-badge {
+  align-self: flex-start;
+  padding: 0 var(--den-space-2);
+  border: 1px solid var(--den-accent);
+  border-radius: var(--den-radius);
+  color: var(--den-accent);
+  font-family: var(--den-font-sans);
+  font-size: 0.75em;
+}
+
+.den-model-error {
+  color: var(--den-status-error);
+  font-family: var(--den-font-sans);
+  font-size: 0.75em;
+  max-width: 14em;
+  overflow-wrap: anywhere;
 }
 
 /* Bouton « Launch Claude in… » — remplace le "+" de la barre d'onglets

@@ -80,6 +80,12 @@ export interface SetModeMessage {
   mode: PermissionModeId;
 }
 
+/** L'utilisateur choisit le modèle (alias ou id) ; effectif au prochain tour. */
+export interface SetModelMessage {
+  type: "set_model";
+  model: string;
+}
+
 export type ModPaneActionKind = "show" | "focus" | "close" | "roster";
 
 /** Action sur les panes ; réponse `mod_result` (handled = closed pour close, value = id pour show/focus). `roster` déclenche en plus un push `mod_panes`. */
@@ -231,6 +237,7 @@ export type UIToSidecarMessage =
   | QuestionResponse
   | InterruptMessage
   | SetModeMessage
+  | SetModelMessage
   | ModRender
   | ModPress
   | ModInput
@@ -335,6 +342,8 @@ export interface ErrorMessage {
   type: "error";
   message: string;
   recoverable?: boolean;
+  /** Origine de l'erreur quand elle doit être rattachée à un contrôle UI précis. */
+  source?: "set_model";
 }
 
 /**
@@ -355,6 +364,26 @@ export interface UserEcho {
 export interface ModeChanged {
   type: "mode_changed";
   mode: PermissionModeId;
+}
+
+/** Le modèle a changé hors tour (ex. `/model` tapé) ; ne confirme jamais un `set_model`. */
+export interface ModelChanged {
+  type: "model_changed";
+  model: string;
+}
+
+/** Un modèle proposé par le SDK (`supportedModels()`). */
+export interface ModelEntry {
+  value: string;
+  /** Id canonique, sert à rapprocher un alias de `session_info.model`. */
+  resolvedModel?: string;
+  displayName: string;
+}
+
+/** Liste complète des modèles de la session — REMPLACE la précédente côté UI. */
+export interface Models {
+  type: "models";
+  models: ModelEntry[];
 }
 
 /**
@@ -567,8 +596,10 @@ export type SidecarToUIMessage =
   | Done
   | ErrorMessage
   | ModeChanged
+  | ModelChanged
   | ConversationReset
   | Commands
+  | Models
   | ModStatus
   | ModToast
   | ModPanes
@@ -682,6 +713,20 @@ export function isErrorMessage(msg: DenProtocolMessage): msg is ErrorMessage {
 
 export function isModeChanged(msg: DenProtocolMessage): msg is ModeChanged {
   return msg.type === "mode_changed";
+}
+
+export function isSetModelMessage(
+  msg: DenProtocolMessage,
+): msg is SetModelMessage {
+  return msg.type === "set_model";
+}
+
+export function isModelChanged(msg: DenProtocolMessage): msg is ModelChanged {
+  return msg.type === "model_changed";
+}
+
+export function isModels(msg: DenProtocolMessage): msg is Models {
+  return msg.type === "models";
 }
 
 export function isConversationReset(
@@ -862,6 +907,7 @@ export function isUIToSidecarMessage(
     isQuestionResponse(msg) ||
     isInterruptMessage(msg) ||
     isSetModeMessage(msg) ||
+    isSetModelMessage(msg) ||
     isModRender(msg) ||
     isModPress(msg) ||
     isModInput(msg) ||

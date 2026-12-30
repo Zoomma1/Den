@@ -161,6 +161,14 @@ describe("reduceTabLifecycle", () => {
   });
 
   it.each<SidecarToUIMessage>([
+    { type: "models", models: [{ value: "sonnet", displayName: "Sonnet" }] },
+    { type: "model_changed", model: "m" },
+  ])("waiting + $type -> reste waiting (poussé hors progression du tour)", (message) => {
+    const lc = reduceTabLifecycle(lifecycle("waiting", 1), { kind: "sidecar_message", message });
+    expect(lc.state).toBe("waiting");
+  });
+
+  it.each<SidecarToUIMessage>([
     { type: "mod_status", plugin: "p", text: "t" },
     { type: "mod_toast", plugin: "p", text: "t", timeoutMs: 4000 },
     { type: "mod_panes", panes: [], shownId: null, focusedId: null },

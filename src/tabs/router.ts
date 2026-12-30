@@ -6,6 +6,8 @@ import {
   isDone,
   isErrorMessage,
   isModeChanged,
+  isModelChanged,
+  isModels,
   isModClientModuleResult,
   isModCopyRequest,
   isModMessageResult,
@@ -146,6 +148,8 @@ function parseSidecarMessage(line: string): SidecarToUIMessage | null {
     isDone(candidate) ||
     isErrorMessage(candidate) ||
     isModeChanged(candidate) ||
+    isModelChanged(candidate) ||
+    isModels(candidate) ||
     isConversationReset(candidate) ||
     isCommands(candidate) ||
     isCommandOutput(candidate) ||

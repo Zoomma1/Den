@@ -36,6 +36,7 @@ import {
   isPermissionResponse,
   isQuestionResponse,
   isSetModeMessage,
+  isSetModelMessage,
   isUserMessage,
   type DenProtocolMessage,
   type PermissionModeId,
@@ -43,6 +44,7 @@ import {
   type UserMessage,
 } from "../../src/types/protocol";
 import { mergeCommands } from "./commands";
+import { applySetModel, createModelsFeed, ModelTracker, modelChangedFor, retryWithDelays, unrefWait } from "./models";
 import { resolveClaudeBinary } from "./claudeBinary";
 import { readIncoming } from "./incoming";
 import { resolveInitialMode } from "./initialMode";
@@ -161,6 +163,13 @@ async function handleSetMode(mode: PermissionModeId): Promise<void> {
   }
 }
 
+/** Change le modèle (DEN-64) : succès silencieux, confirmé par le `session_info` du tour suivant. */
+function handleSetModel(model: string): Promise<void> {
+  return applySetModel((m) => queryHandle.setModel(m), model, send, () => modelTracker.onSetModelAccepted());
+}
+
+const modelTracker = new ModelTracker();
+
 /**
  * Mods (DEN-32) : le binaire embarqué du SDK n'a pas de moteur de mods, on
  * lance donc le `claude` système et on s'y attache comme surface "desktop".
@@ -181,6 +190,23 @@ const queryHandle = query({
   options: {
     canUseTool: permissionBroker.canUseTool,
     includePartialMessages: true,
+    // Resynchro immédiate après un /model tapé ; source "sdk" = notre propre set_model, exclu.
+    hooks: {
+      PostModelSwitch: [
+        {
+          hooks: [
+            async (input) => {
+              if (input.hook_event_name === "PostModelSwitch") {
+                const hooked = modelChangedFor(input);
+                const changed = hooked && modelTracker.onHook(hooked.model);
+                if (changed) send(changed);
+              }
+              return {};
+            },
+          ],
+        },
+      ],
+    },
     permissionMode: resolveInitialMode(process.env),
     ...(claude.ok && {
       pathToClaudeCodeExecutable: claude.path,
@@ -223,6 +249,23 @@ function fetchCommands(): void {
 // Non bloquant : la liste part dès l'ouverture du tab, avant tout prompt.
 fetchCommands();
 
+const modelsFeed = createModelsFeed({ list: () => queryHandle.supportedModels(), send });
+modelsFeed.fetch();
+
+// Best-effort : affiche le modèle avant le 1er init (émis seulement au premier tour).
+function fetchInitialModel(): void {
+  retryWithDelays(() => queryHandle.getContextUsage({ detail: "summary" }), [500, 1500], unrefWait)
+    .then((usage) => {
+      const changed = modelTracker.onInitialModel(usage.model);
+      if (changed) send(changed);
+    })
+    .catch(() => {
+      // Repli : le modèle s'affichera au premier init.
+    });
+}
+
+fetchInitialModel();
+
 // Tâches sous-agents retenues (task_started accepté) : filtre les task_* des autres types de tâches.
 const knownTasks = new Set<string>();
 // Ids des SubagentHandback vus : leur tool_result (message suivant) ne doit pas devenir une étape orpheline.
@@ -235,7 +278,7 @@ async function pump(): Promise<void> {
         send({
           type: "session_info",
           sessionId: sdkMessage.session_id,
-          model: sdkMessage.model,
+          model: modelTracker.onInit(sdkMessage.model, sdkMessage.permissionMode),
           apiKeySource: sdkMessage.apiKeySource,
         });
         send({ type: "mode_changed", mode: sdkMessage.permissionMode });
@@ -244,6 +287,8 @@ async function pump(): Promise<void> {
         publishCommands();
         // Repli si la requête émise à la création n'a rien donné.
         if (!supportedLoaded) fetchCommands();
+        // Republie le cache (premier envoi possiblement perdu) ; SDK rappelé seulement si vide.
+        modelsFeed.onInit();
       } else if (sdkMessage.type === "system" && sdkMessage.subtype === "commands_changed") {
         setSupported(sdkMessage.commands);
       } else if (sdkMessage.type === "system" && sdkMessage.subtype === "status") {
@@ -300,6 +345,8 @@ async function pump(): Promise<void> {
         // content_block_start/stop, message_delta/stop, ping...) : rien à
         // faire ici.
       } else if (sdkMessage.type === "assistant") {
+        const modelChanged = modelTracker.onAssistant(sdkMessage.message.model, sdkMessage.parent_tool_use_id);
+        if (modelChanged) send(modelChanged);
         // Sortie de commande slash : message synthétique, rendu par command_output et jamais comme texte assistant.
         const commandOutput = commandOutputOf(sdkMessage);
         if (commandOutput) {
@@ -362,6 +409,7 @@ async function pump(): Promise<void> {
         // Reset par tour (DEN-10 lot 1b) : la dédup ne doit pas fuiter sur le
         // tour suivant — un `message.id` réutilisé par erreur (ou un état
         // resté à un ancien id) avalerait à tort le texte d'un nouveau tour.
+        modelTracker.onResult();
         streamedTextMessageIds.clear();
         streamingMessageId = null;
         pendingTurnIds.shift();
@@ -418,6 +466,8 @@ function handleIncoming(msg: DenProtocolMessage): void {
     permissionBroker.handleQuestionResponse(msg);
   } else if (isSetModeMessage(msg)) {
     void handleSetMode(msg.mode);
+  } else if (isSetModelMessage(msg)) {
+    void handleSetModel(msg.model);
   } else if (isModRender(msg) || isModPress(msg) || isModInput(msg) || isModSelect(msg)) {
     modSurface.handleUiMessage(msg);
   } else if (isModPaneAction(msg)) {
