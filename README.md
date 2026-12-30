@@ -1,51 +1,60 @@
 # Den
 
-A desktop app that wraps [Claude Code](https://code.claude.com): a streamed Markdown conversation, an integrated terminal and session tabs in one window, built for people who live in Claude Code all day.
+Den is a desktop app that wraps the Claude Code CLI in a calmer, more readable interface. The conversation renders as Markdown while it streams, a real terminal sits next to it, and every session lives in its own tab with a status you can read at a glance. Themes hot-reload, and a small mod host lets you extend the interface.
 
-<!-- TODO screenshot: conversation + terminal (side by side) -->
-<!-- TODO screenshot: session tabs and the Agents overlay -->
-<!-- TODO screenshot: settings screen -->
+Built with Tauri v2 (Rust) and TypeScript, with one Node sidecar per session so a crash only takes down a single tab.
 
-## What you get
+![Den: a streamed Markdown conversation next to a real terminal](docs/screenshots/01-hero.webp)
 
-- **Conversation** rendered as Markdown as it streams, with readable tool calls and plan mode, and permission requests answered in place.
-- **Integrated terminal** (a real PTY: vim, colors and resizing work) next to the conversation.
-- **Session tabs** grouped by workspace and project, with live status dots, one draft per tab, and a panel listing every session and its sub-agents.
-- **Mods**: Den attaches to the `claude` you already have as a desktop surface, so Claude Code mods render in Den.
-- **Settings**: default permission mode, layout, themes (plain CSS files you can edit, reloaded live), keyboard shortcuts and status legend.
+![A workspace with three projects, each tab showing its own status: running, needs input, done](docs/screenshots/02-onglets-statuts.webp)
+
+![The settings screen: permission mode, layout, themes, shortcuts and status legend](docs/screenshots/05-reglages.webp)
 
 ## Requirements
 
-- **macOS** (the only platform tested so far).
-- **Claude Code CLI** `>= 2.1.291`, installed and signed in with your Claude subscription (`claude` must be on your `PATH`).
-- **Node.js** (the session sidecar runs on it).
-- **Rust toolchain** and the [Tauri prerequisites](https://tauri.app/start/prerequisites/) for macOS.
+- **macOS** — the only platform tested so far.
+- **The `claude` CLI, version 2.1.291 or later**, installed and signed in with your own Claude subscription.
+- **Node.js** and npm.
+- **A Rust toolchain** and the [Tauri v2 prerequisites](https://v2.tauri.app/start/prerequisites/) for macOS.
 
 ## Build from source
 
-```bash
+```sh
 git clone https://github.com/Zoomma1/Den.git
 cd Den
 npm install
-npm --prefix sidecar install
+(cd sidecar && npm install)
+
+# run in development
 npm run tauri dev
+
+# build the app bundle
+npm run tauri build
 ```
 
-Run the tests with `npx vitest run` (TypeScript) and `cargo test` from `src-tauri/` (Rust).
-
-> [!WARNING]
-> A packaged app (`npm run tauri build`) still depends on the repository staying where it was built: the sidecar path is fixed at compile time. Packaging the sidecar so the app is self-contained is planned but not done, so for now run Den with `npm run tauri dev`.
-
-## Authentication
-
-No `ANTHROPIC_API_KEY` is ever passed to the app: sign-in goes through the `claude` CLI and your subscription.
-
-Den is an independent project, not affiliated with Anthropic. It drives the `claude` CLI you installed and signed in; it never handles your credentials. Your use of Claude Code stays subject to [Anthropic's terms](https://code.claude.com/docs/en/legal-and-compliance).
+The bundle is written to `src-tauri/target/release/bundle/macos/Den.app`.
 
 ## Configuration
 
-Preferences live in `settings.json` (default permission mode, layout preset, theme), next to the app state. Open the settings screen with the cog in the sidebar or `Cmd+,`. Themes are CSS files in the `themes/` folder, which the settings screen can open for you.
+Open the settings screen with the cog at the bottom of the sidebar, or with `⌘,`. It holds the default permission mode for new sessions, the layout preset and the theme, and lists the keyboard shortcuts and the status legend.
+
+Preferences are stored in `settings.json`, next to the app state: at the repository root when you run `npm run tauri dev`, in the app's config folder for a built app. Themes are plain CSS files in a `themes/` folder next to it. Edit one and the change applies live; the settings screen can open that folder for you.
+
+## Known limitation
+
+The packaged app is not self-contained yet. The path to the sidecar (`sidecar/node_modules/.bin/tsx`) is fixed at compile time, so `Den.app` keeps depending on this repository staying where you built it. Standalone distribution is planned.
+
+## Authentication and Anthropic
+
+Den is an independent project, not affiliated with Anthropic. It drives the `claude` CLI you installed and signed in to; it never handles your credentials. Your use of Claude Code remains subject to Anthropic's terms.
+
+Do not set `ANTHROPIC_API_KEY` in the environment Den runs in. An API key takes precedence over your subscription login and silently switches the session to API billing.
 
 ## License
 
-[MIT](LICENSE). Den depends on the proprietary [`@anthropic-ai/claude-agent-sdk`](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk), which is installed by `npm` and not covered by this license. Fonts (JetBrains Mono, Manrope) are under the SIL Open Font License 1.1.
+Den's own code is released under the [MIT License](LICENSE).
+
+Third-party components keep their own licenses:
+
+- `@anthropic-ai/claude-agent-sdk` is proprietary software from Anthropic. It is installed from npm as a dependency and is not included in this repository.
+- The bundled JetBrains Mono and Manrope fonts (via `@fontsource`) are under the SIL Open Font License 1.1.
