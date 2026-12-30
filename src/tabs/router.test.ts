@@ -79,6 +79,17 @@ describe("TabRouter", () => {
     ]);
   });
 
+  it("route models et model_changed sans changer l'état du tab (DEN-64)", () => {
+    const router = new TabRouter();
+    router.registerTab("tab-a");
+    const routed = router.handleChunk(
+      "tab-a",
+      '{"type":"models","models":[{"value":"sonnet","displayName":"Sonnet"}]}\n{"type":"model_changed","model":"m"}\n',
+    );
+    expect(routed.map((r) => r.message.type)).toEqual(["models", "model_changed"]);
+    expect(router.getState("tab-a")).toBe("idle");
+  });
+
   it("route une ligne commands valide (guard isCommands, cf. DEN-12)", () => {
     const router = new TabRouter();
     router.registerTab("tab-a");

@@ -107,6 +107,8 @@ import {
   isConversationReset,
   isErrorMessage,
   isModeChanged,
+  isModelChanged,
+  isModels,
   isSessionInfo,
   isSubagentStep,
   type CommandInfo,
@@ -155,6 +157,17 @@ import { createSessionsPanel, type SessionsPanel } from "./sessionsPanel";
 import { createSidebar, type Sidebar } from "./sidebar";
 import { promptKeyAction } from "./promptKeys";
 import { resolveJump } from "./jump";
+import {
+  EMPTY_MODEL_STATE,
+  choose,
+  modelOptions,
+  receiveModels,
+  modelSelectKey,
+  receiveModelMessage,
+  selectedValue,
+  setModelFailed,
+  type ModelSelectState,
+} from "./modelSelect";
 import { rollupStatus, sessionStatus, type SessionStatus } from "./status";
 
 interface Tab {
@@ -171,6 +184,8 @@ interface Tab {
    * "default" ; ne change que sur confirmation `mode_changed` du sidecar
    * (jamais d'optimisme, cf. sélecteur de mode dans `init`). */
   mode: PermissionModeId;
+  /** Sélecteur de modèle (DEN-64) : jamais d'optimisme, cf. `modelSelect.ts`. */
+  model: ModelSelectState;
   buttonEl: HTMLButtonElement;
   titleEl: HTMLSpanElement;
   /** Échec hors lifecycle (invoke raté, cf. `markTabError`) — l'état du router ne le voit pas. */
@@ -306,6 +321,69 @@ export async function init(ctx: DenContext): Promise<void> {
     // le sidecar n'a pas confirmé via `mode_changed` (cf. handler du channel
     // plus bas).
     setModeSelectValue(modeSelect, tab.mode);
+  });
+
+  // Sélecteur de modèle (DEN-64) : actif pendant le streaming, désactivé seulement sans tab (comme le mode).
+  const modelSelect = document.createElement("select");
+  modelSelect.className = "den-model-select";
+  modelSelect.setAttribute("aria-label", "Model");
+  const modelBadge = document.createElement("span");
+  modelBadge.className = "den-model-badge";
+  modelBadge.textContent = "next turn";
+  modelBadge.hidden = true;
+  const modelError = document.createElement("span");
+  modelError.className = "den-model-error";
+  modelError.setAttribute("role", "alert");
+  modelError.hidden = true;
+  const modelWrap = document.createElement("div");
+  modelWrap.className = "den-model";
+  modelWrap.append(modelSelect, modelBadge, modelError);
+
+  let renderedModelKey = "";
+
+  /** Reflète l'état modèle du tab actif ; sans tab, retour à l'état vide. */
+  function renderModelSelect(): void {
+    const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+    const state = tab ? tab.model : EMPTY_MODEL_STATE;
+    const key = modelSelectKey(state);
+    if (key !== renderedModelKey) {
+      renderedModelKey = key;
+      modelSelect.replaceChildren(
+        ...modelOptions(state).map((o) => {
+          const option = document.createElement("option");
+          option.value = o.value;
+          option.textContent = o.label;
+          option.disabled = o.disabled;
+          return option;
+        }),
+      );
+    }
+    // Remet le choix non confirmé de l'utilisateur sur l'actif sans toucher aux options.
+    if (modelSelect.value !== selectedValue(state)) modelSelect.value = selectedValue(state);
+    modelBadge.hidden = state.pending === null;
+    const pendingEntry = state.models?.find((m) => m.value === state.pending);
+    modelBadge.title = pendingEntry ? pendingEntry.displayName : (state.pending ?? "");
+    modelError.hidden = state.error === null;
+    modelError.textContent = state.error ?? "";
+  }
+
+  modelSelect.addEventListener("change", () => {
+    const tabId = activeTabId;
+    const tab = tabId ? tabs.get(tabId) : undefined;
+    if (!tabId || !tab) return;
+    const model = modelSelect.value;
+    tab.model = choose(tab.model, model);
+    invoke("sidecar_send", {
+      tabId,
+      message: JSON.stringify({ type: "set_model", model }),
+    }).catch((err: unknown) => {
+      const reason = err instanceof Error ? err.message : String(err);
+      tab.model = setModelFailed(tab.model, reason);
+      markTabError(tab, reason);
+      if (activeTabId === tabId) renderModelSelect();
+    });
+    // Pas d'optimisme : le select revient au modèle actif, le badge montre le choix.
+    renderModelSelect();
   });
 
   function dispatchSessionMessage(
@@ -514,6 +592,7 @@ export async function init(ctx: DenContext): Promise<void> {
       : "No session — press +";
     emptyLaunchEl.hidden = !noProject;
     modeSelect.disabled = idle;
+    modelSelect.disabled = idle;
     if (promptInputEl) promptInputEl.disabled = idle;
     if (attachmentsUi) attachmentsUi.buttonEl.disabled = idle;
     if (promptSubmitEl) promptSubmitEl.disabled = idle;
@@ -552,6 +631,7 @@ export async function init(ctx: DenContext): Promise<void> {
     // Sans tab actif, le select ne reflète plus aucun mode effectif : retour
     // au défaut plutôt qu'un mode périmé du tab qui vient de fermer.
     setModeSelectValue(modeSelect, active ? active.mode : "default");
+    renderModelSelect();
     updateEmptyState();
     syncSubmitButton();
     // La liste de skills dépend du tab actif.
@@ -632,6 +712,7 @@ export async function init(ctx: DenContext): Promise<void> {
       cwd,
       owner,
       mode: "default",
+      model: EMPTY_MODEL_STATE,
       buttonEl,
       titleEl,
       failed: false,
@@ -668,9 +749,14 @@ export async function init(ctx: DenContext): Promise<void> {
           tab.sessionId = message.sessionId;
           updateTabTitle(tab);
           renderPanel();
+          tab.model = receiveModelMessage(tab.model, message.model);
+          if (activeTabId === id) renderModelSelect();
         } else if (isErrorMessage(message)) {
           // Récupérable : l'erreur reste dans le fil, mais le tab n'est pas marqué mort à vie.
-          if (message.recoverable !== true) markTabError(tab, message.message);
+          if (message.source === "set_model") {
+            tab.model = setModelFailed(tab.model, message.message);
+            if (activeTabId === id) renderModelSelect();
+          } else if (message.recoverable !== true) markTabError(tab, message.message);
         } else if (isConversationReset(message)) {
           tab.userEnded = true;
         } else if (isCommands(message)) {
@@ -681,6 +767,20 @@ export async function init(ctx: DenContext): Promise<void> {
               )
             : [];
           if (activeTabId === id) slashAutocomplete?.refresh();
+        } else if (isModels(message)) {
+          // Le routeur ne valide que le type : la charge utile peut être malformée.
+          tab.model = receiveModels(
+            tab.model,
+            Array.isArray(message.models)
+              ? message.models.filter(
+                  (m) => typeof m?.value === "string" && typeof m?.displayName === "string",
+                )
+              : [],
+          );
+          if (activeTabId === id) renderModelSelect();
+        } else if (isModelChanged(message)) {
+          tab.model = receiveModelMessage(tab.model, message.model);
+          if (activeTabId === id) renderModelSelect();
         } else if (isModeChanged(message)) {
           // Idempotent : un doublon de mode_changed réécrit la même valeur
           // sans effet observable.
@@ -796,7 +896,7 @@ export async function init(ctx: DenContext): Promise<void> {
     // barre d'onglets).
     const side = document.createElement("div");
     side.className = "den-prompt-bar__side";
-    side.append(submitEl, modeSelect);
+    side.append(submitEl, modeSelect, modelWrap);
 
     promptInputEl = textarea;
     promptSubmitEl = submitEl;

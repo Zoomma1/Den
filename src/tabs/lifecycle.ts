@@ -4,6 +4,8 @@ import {
   isDone,
   isErrorMessage,
   isModeChanged,
+  isModelChanged,
+  isModels,
   isModClientModuleResult,
   isModCopyRequest,
   isModMessageResult,
@@ -168,6 +170,9 @@ function reduceSidecarMessage(
     !isSessionInfo(message) &&
     !isModeChanged(message) &&
     !isCommands(message) &&
+    // Poussés hors progression du tour, comme `commands`.
+    !isModels(message) &&
+    !isModelChanged(message) &&
     // Un sous-agent en arrière-plan pousse ses updates hors progression du tour.
     !isSubagentUpdate(message) &&
     !isSubagentReport(message) &&
