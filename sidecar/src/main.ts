@@ -20,7 +20,6 @@
  * et le SDK utilise `process.cwd()` par défaut (cf. `Options.cwd` dans
  * sdk.d.ts) — aucun besoin de le repasser explicitement ici.
  */
-import { createInterface } from "node:readline";
 import { query, type SDKUserMessage, type SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import {
   isInterruptMessage,
@@ -45,6 +44,7 @@ import {
 } from "../../src/types/protocol";
 import { mergeCommands } from "./commands";
 import { resolveClaudeBinary } from "./claudeBinary";
+import { readIncoming } from "./incoming";
 import { resolveInitialMode } from "./initialMode";
 import { ModSurface } from "./modSurface";
 import { commandOutputOf, durationMsOf, subagentReportOf, subagentStepsOf, subagentUpdateOf, toolResultsOf } from "./sdkMessages";
@@ -132,18 +132,6 @@ function currentTurnId(): string {
  */
 let streamingMessageId: string | null = null;
 const streamedTextMessageIds = new Set<string>();
-
-function parseIncoming(line: string): DenProtocolMessage | null {
-  const trimmed = line.trim();
-  if (trimmed.length === 0) return null;
-
-  try {
-    return JSON.parse(trimmed) as DenProtocolMessage;
-  } catch (err) {
-    send({ type: "error", message: `NDJSON invalide: ${String(err)}` });
-    return null;
-  }
-}
 
 function handleUserMessage(msg: UserMessage): void {
   pendingTurnIds.push(msg.id);
@@ -419,12 +407,7 @@ async function pump(): Promise<void> {
 
 void pump();
 
-const rl = createInterface({ input: process.stdin });
-
-rl.on("line", (line) => {
-  const msg = parseIncoming(line);
-  if (!msg) return;
-
+function handleIncoming(msg: DenProtocolMessage): void {
   if (isUserMessage(msg)) {
     handleUserMessage(msg);
   } else if (isInterruptMessage(msg)) {
@@ -450,18 +433,18 @@ rl.on("line", (line) => {
   } else if (isModClientFault(msg)) {
     modSurface.handleClientFault(msg);
   }
-});
+}
 
 /**
  * Auto-terminaison (DEN-06) : le CLI claude et le wrapper tsx ne meurent
  * qu'en cascade de LA mort de CE process (node main.ts) — sans elle, l'EOF
  * sur stdin (drop du ChildStdin côté Rust) est bien reçu ici (cf.
- * `rl.on("close")` ci-dessous) mais ne suffisait pas à faire sortir
+ * `onClose` de `readIncoming` ci-dessous) mais ne suffisait pas à faire sortir
  * main.ts, laissant tout l'arbre en fuite derrière lui. `interrupt()`
  * tente une sortie propre de la query en cours (best-effort : elle peut
  * déjà être terminée, d'où le `.catch`) ; le timer hard-exit couvre le cas
  * où `interrupt()` ne résout jamais. Idempotente (garde `dying`) : le
- * watchdog ppid ci-dessous et `rl.on("close")` peuvent tous deux
+ * watchdog ppid ci-dessous et `onClose` de `readIncoming` peuvent tous deux
  * l'invoquer.
  */
 let dying = false;
@@ -485,9 +468,13 @@ function dieGracefully(): void {
 // Filet de sécurité : stdin fermé (process en train de s'arrêter) avant que
 // le SDK n'ait signalé l'abandon d'un tool call en attente de décision —
 // cf. docstring `PermissionBroker.rejectAllPending`.
-rl.on("close", () => {
-  permissionBroker.rejectAllPending();
-  dieGracefully();
+readIncoming(process.stdin, {
+  send,
+  onMessage: handleIncoming,
+  onClose: () => {
+    permissionBroker.rejectAllPending();
+    dieGracefully();
+  },
 });
 
 /**
