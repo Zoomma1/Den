@@ -20,6 +20,7 @@
  * et le SDK utilise `process.cwd()` par défaut (cf. `Options.cwd` dans
  * sdk.d.ts) — aucun besoin de le repasser explicitement ici.
  */
+import "./scrubEnv";
 import { query, type SDKUserMessage, type SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import {
   isInterruptMessage,
@@ -45,7 +46,7 @@ import {
 } from "../../src/types/protocol";
 import { mergeCommands } from "./commands";
 import { applySetModel, createModelsFeed, ModelTracker, modelChangedFor, retryWithDelays, unrefWait } from "./models";
-import { resolveClaudeBinary } from "./claudeBinary";
+import { claudeLaunchPlan, resolveClaudeBinary } from "./claudeBinary";
 import { readIncoming } from "./incoming";
 import { resolveInitialMode } from "./initialMode";
 import { ModSurface } from "./modSurface";
@@ -136,6 +137,7 @@ let streamingMessageId: string | null = null;
 const streamedTextMessageIds = new Set<string>();
 
 function handleUserMessage(msg: UserMessage): void {
+  if (!activeQuery()) return;
   pendingTurnIds.push(msg.id);
   inputQueue.push({
     type: "user",
@@ -151,8 +153,10 @@ function handleUserMessage(msg: UserMessage): void {
  * émettre de `mode_changed` — l'UI garde alors le mode affiché précédent.
  */
 async function handleSetMode(mode: PermissionModeId): Promise<void> {
+  const q = activeQuery();
+  if (!q) return;
   try {
-    await queryHandle.setPermissionMode(mode);
+    await q.setPermissionMode(mode);
     send({ type: "mode_changed", mode });
   } catch (err) {
     send({
@@ -164,8 +168,10 @@ async function handleSetMode(mode: PermissionModeId): Promise<void> {
 }
 
 /** Change le modèle (DEN-64) : succès silencieux, confirmé par le `session_info` du tour suivant. */
-function handleSetModel(model: string): Promise<void> {
-  return applySetModel((m) => queryHandle.setModel(m), model, send, () => modelTracker.onSetModelAccepted());
+async function handleSetModel(model: string): Promise<void> {
+  const q = activeQuery();
+  if (!q) return;
+  return applySetModel((m) => q.setModel(m), model, send, () => modelTracker.onSetModelAccepted());
 }
 
 const modelTracker = new ModelTracker();
@@ -178,9 +184,15 @@ const modelTracker = new ModelTracker();
  */
 const modSurface = new ModSurface({ send });
 const claude = await resolveClaudeBinary(process.env);
-if (!claude.ok) send({ type: "mods_unavailable", reason: claude.reason });
+// Binaire compilé (Bun) : le CLI du SDK n'est pas embarqué, pas de repli possible.
+const launchPlan = claudeLaunchPlan(claude, !("Bun" in globalThis));
+if (launchPlan.kind === "sdk_fallback") send({ type: "mods_unavailable", reason: launchPlan.reason });
+const fatalMessage = launchPlan.kind === "fatal" ? launchPlan.message : undefined;
+if (fatalMessage) send({ type: "error", message: fatalMessage, recoverable: false });
 
-const queryHandle = query({
+// Absent en cas fatal (SDK jamais lancé) : les handlers passent par activeQuery().
+const queryHandle: ReturnType<typeof query> | undefined =
+  launchPlan.kind === "fatal" ? undefined : query({
   prompt: inputQueue,
   // `includePartialMessages` (DEN-10 lot 1b) : sans ce flag, les messages
   // `assistant` arrivent ENTIERS en fin de génération (silence total pendant
@@ -208,12 +220,19 @@ const queryHandle = query({
       ],
     },
     permissionMode: resolveInitialMode(process.env),
-    ...(claude.ok && {
-      pathToClaudeCodeExecutable: claude.path,
+    ...(launchPlan.kind === "system" && {
+      pathToClaudeCodeExecutable: launchPlan.path,
       spawnClaudeCodeProcess: (o) => modSurface.spawn(o),
     }),
   },
 });
+
+/** Le handle, ou (cas fatal) une erreur récupérable à l'appelant plutôt qu'un silence. */
+function activeQuery(): ReturnType<typeof query> | undefined {
+  if (queryHandle) return queryHandle;
+  send({ type: "error", message: fatalMessage ?? "Session indisponible.", recoverable: true });
+  return undefined;
+}
 
 let supported: SlashCommand[] = [];
 let supportedLoaded = false;
@@ -233,11 +252,10 @@ function setSupported(list: SlashCommand[]): void {
   publishCommands();
 }
 
-function fetchCommands(): void {
+function fetchCommands(q: ReturnType<typeof query>): void {
   // Un push plus frais (commands_changed) pendant le fetch rend ce résultat périmé.
   const version = supportedVersion;
-  queryHandle
-    .supportedCommands()
+  q.supportedCommands()
     .then((list) => {
       if (supportedVersion === version) setSupported(list);
     })
@@ -247,14 +265,15 @@ function fetchCommands(): void {
 }
 
 // Non bloquant : la liste part dès l'ouverture du tab, avant tout prompt.
-fetchCommands();
+if (queryHandle) fetchCommands(queryHandle);
 
-const modelsFeed = createModelsFeed({ list: () => queryHandle.supportedModels(), send });
-modelsFeed.fetch();
+// Jamais appelé en cas fatal (aucun fetch ni pump) ; la liste vide satisfait le typage.
+const modelsFeed = createModelsFeed({ list: async () => (queryHandle ? queryHandle.supportedModels() : []), send });
+if (queryHandle) modelsFeed.fetch();
 
 // Best-effort : affiche le modèle avant le 1er init (émis seulement au premier tour).
-function fetchInitialModel(): void {
-  retryWithDelays(() => queryHandle.getContextUsage({ detail: "summary" }), [500, 1500], unrefWait)
+function fetchInitialModel(q: ReturnType<typeof query>): void {
+  retryWithDelays(() => q.getContextUsage({ detail: "summary" }), [500, 1500], unrefWait)
     .then((usage) => {
       const changed = modelTracker.onInitialModel(usage.model);
       if (changed) send(changed);
@@ -264,16 +283,16 @@ function fetchInitialModel(): void {
     });
 }
 
-fetchInitialModel();
+if (queryHandle) fetchInitialModel(queryHandle);
 
 // Tâches sous-agents retenues (task_started accepté) : filtre les task_* des autres types de tâches.
 const knownTasks = new Set<string>();
 // Ids des SubagentHandback vus : leur tool_result (message suivant) ne doit pas devenir une étape orpheline.
 const handbackIds = new Set<string>();
 
-async function pump(): Promise<void> {
+async function pump(q: ReturnType<typeof query>): Promise<void> {
   try {
-    for await (const sdkMessage of queryHandle) {
+    for await (const sdkMessage of q) {
       if (sdkMessage.type === "system" && sdkMessage.subtype === "init") {
         send({
           type: "session_info",
@@ -286,7 +305,7 @@ async function pump(): Promise<void> {
         terminalOnly = sdkMessage.terminal_slash_commands ?? [];
         publishCommands();
         // Repli si la requête émise à la création n'a rien donné.
-        if (!supportedLoaded) fetchCommands();
+        if (!supportedLoaded) fetchCommands(q);
         // Republie le cache (premier envoi possiblement perdu) ; SDK rappelé seulement si vide.
         modelsFeed.onInit();
       } else if (sdkMessage.type === "system" && sdkMessage.subtype === "commands_changed") {
@@ -453,13 +472,13 @@ async function pump(): Promise<void> {
   }
 }
 
-void pump();
+if (queryHandle) void pump(queryHandle);
 
 function handleIncoming(msg: DenProtocolMessage): void {
   if (isUserMessage(msg)) {
     handleUserMessage(msg);
   } else if (isInterruptMessage(msg)) {
-    void queryHandle.interrupt();
+    void queryHandle?.interrupt();
   } else if (isPermissionResponse(msg)) {
     permissionBroker.handlePermissionResponse(msg);
   } else if (isQuestionResponse(msg)) {
@@ -506,8 +525,7 @@ function dieGracefully(): void {
   // indéfiniment (sans lui, un event loop par ailleurs vide pourrait sortir
   // avant l'échéance, mais rien ne le garantit dans le cas contraire).
   setTimeout(() => process.exit(0), 2000);
-  queryHandle
-    .interrupt()
+  (queryHandle?.interrupt() ?? Promise.resolve())
     .catch(() => {
       // Query déjà terminée/jamais démarrée — sans conséquence, on sort
       // quand même.
