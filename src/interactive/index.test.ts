@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 import type { DenContext } from "../core/registry";
 import { mountCustomBlock } from "../markdown";
-import { init } from "./index";
+import { cancellersCount, init } from "./index";
 
 const fakeCtx = undefined as unknown as DenContext;
 
@@ -81,6 +81,62 @@ describe("interactive/index", () => {
         answer: "Oui",
       }),
     });
+  });
+
+  it("request_cancelled verrouille le bloc : un clic n'émet ni sidecar_send ni den:request-answered (DEN-23)", () => {
+    init(fakeCtx);
+    const tabId = "tab-cancel";
+    const answered = vi.fn();
+    window.addEventListener("den:request-answered", answered);
+
+    dispatch(tabId, { type: "permission_request", requestId: "req-c", toolName: "Bash", input: {} });
+    dispatch(tabId, { type: "request_cancelled", requestId: "req-c" });
+
+    tabContainer(tabId).querySelector<HTMLButtonElement>(".den-btn--allow")!.click();
+
+    expect(invokeMock).not.toHaveBeenCalled();
+    expect(answered).not.toHaveBeenCalled();
+    window.removeEventListener("den:request-answered", answered);
+  });
+
+  it("purge les verrous : réponse envoyée, conversation_reset et fermeture du tab (DEN-23)", async () => {
+    init(fakeCtx);
+    const req = (requestId: string) => ({ type: "permission_request", requestId, toolName: "Bash", input: {} });
+
+    dispatch("tab-purge-a", req("a1"));
+    expect(cancellersCount("tab-purge-a")).toBe(1);
+    tabContainer("tab-purge-a").querySelector<HTMLButtonElement>(".den-btn--allow")!.click();
+    await vi.waitFor(() => expect(cancellersCount("tab-purge-a")).toBe(0));
+
+    dispatch("tab-purge-b", req("b1"));
+    dispatch("tab-purge-b", req("b2"));
+    dispatch("tab-purge-c", req("c1"));
+    dispatch("tab-purge-b", { type: "conversation_reset", sessionId: "s", newConversationId: "c" });
+    expect(cancellersCount("tab-purge-b")).toBe(0);
+    expect(cancellersCount("tab-purge-c")).toBe(1);
+
+    window.dispatchEvent(new CustomEvent("den:session-closed", { detail: { tabId: "tab-purge-c" } }));
+    expect(cancellersCount("tab-purge-c")).toBe(0);
+  });
+
+  it("done et error non récupérable purgent les verrous et verrouillent les blocs ouverts ; error récupérable non", () => {
+    init(fakeCtx);
+    const req = (requestId: string) => ({ type: "permission_request", requestId, toolName: "Bash", input: {} });
+
+    dispatch("tab-end-done", req("d1"));
+    dispatch("tab-end-done", { type: "done", sessionId: "s" });
+    expect(cancellersCount("tab-end-done")).toBe(0);
+    tabContainer("tab-end-done").querySelector<HTMLButtonElement>(".den-btn--allow")!.click();
+
+    dispatch("tab-end-err", req("e1"));
+    dispatch("tab-end-err", { type: "error", message: "boom" });
+    expect(cancellersCount("tab-end-err")).toBe(0);
+
+    dispatch("tab-end-rec", req("r1"));
+    dispatch("tab-end-rec", { type: "error", message: "soft", recoverable: true });
+    expect(cancellersCount("tab-end-rec")).toBe(1);
+
+    expect(invokeMock).not.toHaveBeenCalled();
   });
 
   it("le bloc de décision porte l'id/kind attendus (attributs data-* du CustomBlock)", () => {

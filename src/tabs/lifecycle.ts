@@ -19,6 +19,7 @@ import {
   isModsUnavailable,
   isPermissionRequest,
   isQuestionRequest,
+  isRequestCancelled,
   isSessionInfo,
   isSubagentReport,
   isSubagentStep,
@@ -49,6 +50,18 @@ export interface TabLifecycle {
   state: TabLifecycleState;
   pendingTurns: number;
   pendingRequests: number;
+  /** Ids des demandes comptées dans `pendingRequests` ; absent quand aucune. Évite qu'une demande répondue puis annulée soit décomptée deux fois. */
+  pendingRequestIds?: readonly string[];
+}
+
+/** Pose le compteur et les ids en omettant la clé quand la liste est vide (forme historique du lifecycle). */
+function withRequests(
+  lifecycle: TabLifecycle,
+  pendingRequests: number,
+  ids: readonly string[],
+): TabLifecycle {
+  const { pendingRequestIds: _drop, ...rest } = lifecycle;
+  return ids.length > 0 ? { ...rest, pendingRequests, pendingRequestIds: ids } : { ...rest, pendingRequests };
 }
 
 export const INITIAL_TAB_LIFECYCLE: TabLifecycle = {
@@ -60,7 +73,7 @@ export const INITIAL_TAB_LIFECYCLE: TabLifecycle = {
 export type TabLifecycleEvent =
   | { kind: "created" }
   | { kind: "prompt_submitted" }
-  | { kind: "request_resolved" }
+  | { kind: "request_resolved"; requestId?: string }
   | { kind: "sidecar_message"; message: SidecarToUIMessage }
   | { kind: "closed" };
 
@@ -109,10 +122,20 @@ export function reduceTabLifecycle(
       return { ...lifecycle, state: "running", pendingTurns: lifecycle.pendingTurns + 1 };
     case "request_resolved": {
       // Décrémente même hors "waiting" : un prompt de suivi peut avoir repassé le tab en running avec des demandes encore en file.
+      const ids = lifecycle.pendingRequestIds ?? [];
+      let remaining = ids;
+      if (event.requestId !== undefined) {
+        // Id inconnu = déjà décomptée (réponse puis annulation) ou jamais comptée : rien à décrémenter.
+        if (!ids.includes(event.requestId)) return lifecycle;
+        remaining = ids.filter((id) => id !== event.requestId);
+      } else {
+        // Sans id (émetteur ancien) : repli sur la plus ancienne, comme `resolveRequest`.
+        remaining = ids.slice(1);
+      }
       const pendingRequests = Math.max(0, lifecycle.pendingRequests - 1);
       const state =
         lifecycle.state === "waiting" && pendingRequests === 0 ? "running" : lifecycle.state;
-      return { ...lifecycle, state, pendingRequests };
+      return { ...withRequests(lifecycle, pendingRequests, remaining), state };
     }
     case "sidecar_message":
       return reduceSidecarMessage(lifecycle, event.message);
@@ -144,12 +167,19 @@ function reduceSidecarMessage(
     return { state, pendingTurns: 0, pendingRequests: 0 };
   }
 
+  if (isRequestCancelled(message)) {
+    // Même règle qu'un clic UI : une demande abandonnée par le SDK ne sera jamais répondue.
+    return reduceTabLifecycle(lifecycle, { kind: "request_resolved", requestId: message.requestId });
+  }
+
   if (isPermissionRequest(message) || isQuestionRequest(message)) {
     if (lifecycle.state === "running" || lifecycle.state === "waiting") {
       return {
-        ...lifecycle,
+        ...withRequests(lifecycle, lifecycle.pendingRequests + 1, [
+          ...(lifecycle.pendingRequestIds ?? []),
+          message.requestId,
+        ]),
         state: "waiting",
-        pendingRequests: lifecycle.pendingRequests + 1,
       };
     }
     return lifecycle;

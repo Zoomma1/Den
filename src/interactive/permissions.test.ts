@@ -238,6 +238,25 @@ describe("PermissionBroker", () => {
     expect(broker.pendingCount).toBe(0);
   });
 
+  it("émet request_cancelled (DEN-23) quand l'abort arrive sur une demande en attente, pas sur une demande déjà répondue", async () => {
+    const sent: SidecarToUIMessage[] = [];
+    const broker = new PermissionBroker((msg) => sent.push(msg));
+    const aborted = new AbortController();
+    const answered = new AbortController();
+
+    const p1 = broker.canUseTool("Bash", {}, canUseToolOptions({ requestId: "r-abort", signal: aborted.signal }));
+    const p2 = broker.canUseTool("Bash", {}, canUseToolOptions({ requestId: "r-done", signal: answered.signal }));
+    broker.handlePermissionResponse({ type: "permission_response", requestId: "r-done", approved: true });
+    await p2;
+
+    aborted.abort();
+    answered.abort();
+    await p1;
+
+    const cancelled = sent.filter((m) => m.type === "request_cancelled");
+    expect(cancelled).toEqual([{ type: "request_cancelled", requestId: "r-abort" }]);
+  });
+
   it("transmet suggestions/title/displayName/description dans le permission_request émis", async () => {
     const sent: SidecarToUIMessage[] = [];
     const broker = new PermissionBroker((msg) => sent.push(msg));
@@ -367,6 +386,54 @@ describe("PermissionBroker", () => {
       message: "Session close.",
       interrupt: true,
     });
+    expect(broker.pendingCount).toBe(0);
+  });
+
+  it("rejectAllPending émet request_cancelled (DEN-23) pour chaque demande en attente, pas pour une déjà répondue", async () => {
+    const sent: SidecarToUIMessage[] = [];
+    const broker = new PermissionBroker((msg) => sent.push(msg));
+    const p1 = broker.canUseTool("Bash", {}, canUseToolOptions({ requestId: "req-1" }));
+    const p2 = broker.canUseTool("Read", {}, canUseToolOptions({ requestId: "req-2" }));
+    const p3 = broker.canUseTool("Edit", {}, canUseToolOptions({ requestId: "req-3" }));
+    broker.handlePermissionResponse({ type: "permission_response", requestId: "req-3", approved: true });
+    await p3;
+
+    broker.rejectAllPending("Session close.");
+    await Promise.all([p1, p2]);
+
+    expect(sent.filter((m) => m.type === "request_cancelled")).toEqual([
+      { type: "request_cancelled", requestId: "req-1" },
+      { type: "request_cancelled", requestId: "req-2" },
+    ]);
+  });
+  it("rejectAllPending résout TOUTES les demandes en deny même si send lève (EPIPE)", async () => {
+    let failing = false;
+    const broker = new PermissionBroker(() => {
+      if (failing) throw new Error("EPIPE");
+    });
+    const p1 = broker.canUseTool("Bash", {}, canUseToolOptions({ requestId: "req-1" }));
+    const p2 = broker.canUseTool("Read", {}, canUseToolOptions({ requestId: "req-2" }));
+    failing = true;
+
+    expect(() => broker.rejectAllPending("Session close.")).not.toThrow();
+
+    await expect(p1).resolves.toMatchObject({ behavior: "deny" });
+    await expect(p2).resolves.toMatchObject({ behavior: "deny" });
+    expect(broker.pendingCount).toBe(0);
+  });
+
+  it("l'abort résout en deny même si send lève", async () => {
+    let failing = false;
+    const broker = new PermissionBroker(() => {
+      if (failing) throw new Error("EPIPE");
+    });
+    const controller = new AbortController();
+    const p = broker.canUseTool("Bash", {}, canUseToolOptions({ signal: controller.signal }));
+    failing = true;
+
+    expect(() => controller.abort()).not.toThrow();
+
+    await expect(p).resolves.toMatchObject({ behavior: "deny", interrupt: true });
     expect(broker.pendingCount).toBe(0);
   });
 });

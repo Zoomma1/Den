@@ -120,14 +120,17 @@ describe("createSessionsPanel", () => {
   });
 
   it("ne réécrit pas le DOM si les valeurs sont identiques", () => {
-    const { panel, cards } = setup();
+    const { panel, cards, host } = setup();
     panel.setCards([card("a", { activity: "same", status: "running" })]);
     const els = cards()[0];
     const act = els.querySelector(".den-sessions-card__activity")!;
     const textNode = act.firstChild;
     const records: MutationRecord[] = [];
     const mo = new MutationObserver((r) => records.push(...r));
-    mo.observe(els, { subtree: true, childList: true, characterData: true, attributes: true });
+    // Observe tout (liste, emptyEl, badge du trigger), pas seulement la card.
+    for (const root of [host, panel.triggerEl]) {
+      mo.observe(root, { subtree: true, childList: true, characterData: true, attributes: true });
+    }
     panel.setCards([card("a", { activity: "same", status: "running" })]);
     records.push(...mo.takeRecords());
     mo.disconnect();
