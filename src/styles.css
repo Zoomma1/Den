@@ -5,6 +5,13 @@
  * :root au démarrage à partir du fichier CSS désigné par `.config`
  * (`themes/<actif>.css`, contrat tokens-only, cf. `src/theme/theme.ts`).
  */
+/* Symbols Nerd Font Mono (MIT, cf. assets/fonts/SymbolsNerdFont-LICENSE.txt) : repli des glyphes Nerd Font du terminal. */
+@font-face {
+  font-family: "Symbols Nerd Font Mono";
+  src: url("./assets/fonts/SymbolsNerdFontMono-Regular.ttf") format("truetype");
+  font-display: block;
+}
+
 :root {
   --den-bg: #0b0a14;
   --den-bg-elevated: #1a1736;

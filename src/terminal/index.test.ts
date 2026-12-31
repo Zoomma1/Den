@@ -337,6 +337,27 @@ describe("terminal/index — fond opaque et attente des polices", () => {
     expect(lastBackground()).toBe("#0a0916");
   });
 
+  it("police : la police de symboles est ajoutée avant monospace, y compris pour un thème utilisateur", () => {
+    docEl.style.setProperty("--den-font-mono", "'Fira Code', monospace");
+    initIsolated(root);
+    dispatchActiveTabChanged("tab-1", "/test/font-sym", { kind: "project", id: "p-sym" });
+    expect(termInstances[termInstances.length - 1].options.fontFamily).toBe(
+      "'Fira Code', \"Symbols Nerd Font Mono\", monospace",
+    );
+    docEl.style.removeProperty("--den-font-mono");
+  });
+
+  it("withSymbolsFallback : compare des tokens entiers (ui-monospace n'est pas monospace), idempotent", async () => {
+    const { withSymbolsFallback } = await import("./index");
+    const sym = '"Symbols Nerd Font Mono"';
+    expect(withSymbolsFallback("ui-monospace")).toBe(`ui-monospace, ${sym}`);
+    expect(withSymbolsFallback("ui-monospace, monospace")).toBe(`ui-monospace, ${sym}, monospace`);
+    expect(withSymbolsFallback("monospace")).toBe(`${sym}, monospace`);
+    expect(withSymbolsFallback("'Fira Code', Menlo")).toBe(`'Fira Code', Menlo, ${sym}`);
+    const once = withSymbolsFallback("'Fira Code', monospace");
+    expect(withSymbolsFallback(once)).toBe(once);
+  });
+
   it("fond : repli sur --den-bg-surface puis #000000", () => {
     docEl.style.setProperty("--den-bg-surface", "#111111");
     initIsolated(root);
@@ -356,14 +377,16 @@ describe("terminal/index — fond opaque et attente des polices", () => {
 
   it("avec document.fonts : aucun spawn avant la résolution de load(), puis ordre conservé", async () => {
     let resolveLoad!: () => void;
-    const load = vi.fn(() => new Promise<void>((r) => (resolveLoad = r)));
+    const pending = new Promise<void>((r) => (resolveLoad = r));
+    const load = vi.fn((..._args: string[]) => pending);
     (document as unknown as { fonts: unknown }).fonts = { load };
     initIsolated(root);
 
     dispatchActiveTabChanged("tab-1", "/test/fonts-a", { kind: "project", id: "p-11" });
     dispatchActiveTabChanged("tab-2", "/test/fonts-b", { kind: "project", id: "p-fonts" });
-    expect(load).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(2);
     expect(load.mock.calls[0]).toEqual([expect.stringMatching(/^\d+px /)]);
+    expect(load.mock.calls[1]).toEqual([expect.stringMatching(/Symbols Nerd Font Mono/), ""]);
     expect(spawnCallsFor("/test/fonts-a")).toHaveLength(0);
 
     resolveLoad();

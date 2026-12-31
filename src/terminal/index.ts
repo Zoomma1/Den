@@ -51,6 +51,10 @@ const RESIZE_DEBOUNCE_MS = 80;
 
 const FALLBACK_FONT_FAMILY = '"SF Mono", Menlo, Consolas, monospace';
 const FALLBACK_FONT_SIZE = 13;
+// Police de symboles embarquée (@font-face dans styles.css) : ajoutée par Den en fin de pile pour couvrir aussi les thèmes utilisateur.
+const SYMBOLS_FONT_FAMILY = '"Symbols Nerd Font Mono"';
+// Glyphe Powerline U+E0A0 (zone privée, invisible) : échappé pour rester lisible dans le source.
+const SYMBOLS_PROBE_CHAR = "\ue0a0";
 // Si la police ne se résout jamais, on ouvre la gate quand même : un terminal à la mauvaise police vaut mieux qu'un terminal mort.
 const FONT_GATE_TIMEOUT_MS = 2000;
 const FALLBACK_BACKGROUND = "#000000";
@@ -167,6 +171,17 @@ function withAlpha(color: string, alphaHex: string): string {
  * par le module theme. Pure : ne fait que lire le CSSOM, aucun effet de
  * bord. Pas de palette ANSI custom — les 16 couleurs xterm par défaut
  * restent en place (décision validée). */
+/** Insère la police de symboles avant le générique final (`monospace`) pour qu'elle serve de repli aux glyphes Nerd Font ; idempotent. */
+export function withSymbolsFallback(stack: string): string {
+  const tokens = stack.split(",").map((t) => t.trim()).filter((t) => t.length > 0);
+  if (tokens.some((t) => t.replace(/^["']|["']$/g, "") === "Symbols Nerd Font Mono")) return stack;
+  const last = tokens.at(-1);
+  if (last !== undefined && last.toLowerCase() === "monospace") {
+    return [...tokens.slice(0, -1), SYMBOLS_FONT_FAMILY, last].join(", ");
+  }
+  return [...tokens, SYMBOLS_FONT_FAMILY].join(", ");
+}
+
 function buildTerminalStyle(): TerminalStyle {
   // Fond opaque : --den-terminal-bg, puis --den-bg-surface, sans allowTransparency.
   const background =
@@ -192,7 +207,7 @@ function buildTerminalStyle(): TerminalStyle {
     theme.scrollbarSliderActiveBackground = accent || sliderHover;
   }
 
-  const fontFamily = readToken("--den-font-mono") || FALLBACK_FONT_FAMILY;
+  const fontFamily = withSymbolsFallback(readToken("--den-font-mono") || FALLBACK_FONT_FAMILY);
   // Un token dégénéré (0, négatif) casserait la grille xterm — fallback aussi.
   const parsedFontSize = parseInt(readToken("--den-font-size-base"), 10);
   const fontSize = parsedFontSize > 0 ? parsedFontSize : FALLBACK_FONT_SIZE;
@@ -630,7 +645,11 @@ export function init(ctx: DenContext): void {
     const { fontSize, fontFamily } = buildTerminalStyle();
     let loading: Promise<unknown>;
     try {
-      loading = fontSet.load(`${fontSize}px ${fontFamily}`);
+      // Sans sonde d'un glyphe PUA, la police de symboles ne se charge pas et l'atlas WebGL met le tofu en cache.
+      loading = Promise.all([
+        fontSet.load(`${fontSize}px ${fontFamily}`),
+        fontSet.load(`${fontSize}px ${SYMBOLS_FONT_FAMILY}`, SYMBOLS_PROBE_CHAR),
+      ]);
     } catch {
       loading = Promise.resolve();
     }
