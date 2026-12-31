@@ -50,9 +50,10 @@
  *   user, D5) : reprend `text` et `images` dans l'input SSI `tabId` est le
  *   tab actif — n'interrompt rien, l'utilisateur fait Stop lui-même d'abord
  *   si un tour tourne encore.
- * - `den:request-answered` (`detail: { tabId }`), ÉCOUTÉ ici, émis par
+ * - `den:request-answered` (`detail: { tabId, requestId? }`), ÉCOUTÉ ici, émis par
  *   `src/interactive/index.ts` après l'envoi d'une réponse de validation : décrémente
- *   les demandes en attente du lifecycle.
+ *   les demandes en attente du lifecycle et retire la demande de l'activité. Sans
+ *   `requestId`, repli sur la plus ancienne demande : l'émetteur doit toujours le fournir.
  *
  * Statuts DEN-05 : `refreshStatus` pose `data-status` (onglet + roll-up projet) ; `unseenDone` = tour fini non consulté.
  *
@@ -142,7 +143,7 @@ import {
   workspaceKey,
 } from "./owner";
 import type { TabLifecycleState } from "./lifecycle";
-import { EMPTY_ACTIVITY, displayActivity, nextActivity, type Activity } from "./activity";
+import { EMPTY_ACTIVITY, displayActivity, nextActivity, resolveRequest, startsNewTurn, type Activity } from "./activity";
 import { EMPTY_SUBAGENTS, hasRunningAgents, nextSubagents, subagentLine, type Subagents } from "./subagents";
 import { notificationFor, sendSystemNotification } from "./notify";
 import { TabRouter } from "./router";
@@ -316,7 +317,7 @@ export async function init(ctx: DenContext): Promise<void> {
     }).catch((err: unknown) => {
       // Même traitement que les autres échecs d'envoi (cf. sendPrompt) : un
       // set_mode perdu sans signal UI serait relu comme un bug du sélecteur.
-      markTabError(tab, err instanceof Error ? err.message : String(err));
+      markTabError(tab, err instanceof Error ? err.message : String(err), false);
     });
     // Pas d'optimisme : le select revient au mode effectif courant tant que
     // le sidecar n'a pas confirmé via `mode_changed` (cf. handler du channel
@@ -380,7 +381,7 @@ export async function init(ctx: DenContext): Promise<void> {
     }).catch((err: unknown) => {
       const reason = err instanceof Error ? err.message : String(err);
       tab.model = setModelFailed(tab.model, reason);
-      markTabError(tab, reason);
+      markTabError(tab, reason, false);
       if (activeTabId === tabId) renderModelSelect();
     });
     // Pas d'optimisme : le select revient au modèle actif, le badge montre le choix.
@@ -657,11 +658,15 @@ export async function init(ctx: DenContext): Promise<void> {
     if (!tab.buttonEl.classList.contains("den-session-tab--error")) tab.buttonEl.title = full;
   }
 
-  function markTabError(tab: Tab, message: string): void {
+  /** `injectActivity: false` pour les échecs en plein tour (set_model/set_mode) : l'erreur synthétique écraserait le texte en cours. */
+  function markTabError(tab: Tab, message: string, injectActivity = true): void {
     tab.buttonEl.title = message;
     tab.buttonEl.classList.add("den-session-tab--error");
     tab.failed = true;
+    // Sans ça la card dit « Error » sans raison (les erreurs de spawn/envoi ne passent pas par le flux).
+    if (injectActivity) tab.activity = nextActivity(tab.activity, { type: "error", message });
     refreshStatus(tab);
+    renderPanel();
   }
 
   async function closeTab(tabId: string): Promise<void> {
@@ -757,7 +762,7 @@ export async function init(ctx: DenContext): Promise<void> {
           if (message.source === "set_model") {
             tab.model = setModelFailed(tab.model, message.message);
             if (activeTabId === id) renderModelSelect();
-          } else if (message.recoverable !== true) markTabError(tab, message.message);
+          } else if (message.recoverable !== true) markTabError(tab, message.message, false); // l'activité a déjà reçu ce message plus haut
         } else if (isConversationReset(message)) {
           tab.userEnded = true;
         } else if (isCommands(message)) {
@@ -823,6 +828,8 @@ export async function init(ctx: DenContext): Promise<void> {
     const tab = tabs.get(tabId);
     // Un Stop sans fin de tour ne doit pas étouffer la fin du prochain tour.
     if (tab) tab.userEnded = false;
+    // Nouveau tour réel (hors running/waiting) : repart de zéro, erreur comprise ; un prompt en file garde le texte et la permission en cours. Avant l'await, un début de réponse reçu pendant l'invoke n'est plus effacé.
+    if (tab && startsNewTurn(previousState)) tab.activity = EMPTY_ACTIVITY;
     router.markPromptSubmitted(tabId);
     emitStateIfChanged(tabId, previousState);
 
@@ -841,11 +848,7 @@ export async function init(ctx: DenContext): Promise<void> {
       if (tab) markTabError(tab, err instanceof Error ? err.message : String(err));
       return false;
     }
-    // Nouveau tour : repart d'une activité vide (ni erreur ni texte du tour précédent).
-    if (tab) {
-      tab.activity = EMPTY_ACTIVITY;
-      renderPanel();
-    }
+    if (tab) renderPanel();
     // Écho local du prompt dans le fil (cf. UserEcho, protocol.ts) — le
     // sidecar ne renvoie jamais les prompts, sans ça le fil est illisible.
     // Émis seulement une fois l'envoi confirmé : un écho dispatché avant
@@ -1277,10 +1280,18 @@ export async function init(ctx: DenContext): Promise<void> {
   });
 
   window.addEventListener("den:request-answered", (event) => {
-    const detail = (event as CustomEvent<{ tabId: string }>).detail;
+    const detail = (event as CustomEvent<{ tabId: string; requestId?: string }>).detail;
     if (!detail) return;
+    const answered = tabs.get(detail.tabId);
+    if (answered) {
+      const activity = resolveRequest(answered.activity, detail.requestId);
+      if (activity !== answered.activity) {
+        answered.activity = activity;
+        renderPanel();
+      }
+    }
     const previousState = router.getState(detail.tabId);
-    router.markRequestResolved(detail.tabId);
+    router.markRequestResolved(detail.tabId, detail.requestId);
     emitStateIfChanged(detail.tabId, previousState);
   });
 

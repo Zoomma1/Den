@@ -35,6 +35,13 @@ function lifecycle(
   return { state, pendingTurns, pendingRequests };
 }
 
+// Les ids en attente sont un détail interne : ces tests comparent les compteurs.
+const counts = ({ state, pendingTurns, pendingRequests }: TabLifecycle): TabLifecycle => ({
+  state,
+  pendingTurns,
+  pendingRequests,
+});
+
 describe("reduceTabLifecycle", () => {
   // --- Cas repris tel quels (mêmes transitions, mêmes attentes sur .state) ---
 
@@ -273,29 +280,58 @@ describe("reduceTabLifecycle", () => {
     function threePending(): TabLifecycle {
       let lc = lifecycle("running", 1);
       for (let i = 0; i < 3; i++) {
-        lc = reduceTabLifecycle(lc, sidecar(permissionMsg));
+        lc = reduceTabLifecycle(lc, sidecar({ ...permissionMsg, requestId: `r${i}` }));
         lc = reduceTabLifecycle(lc, sidecar(i % 2 ? assistantMsg : toolResultMsg));
       }
       return lc;
     }
 
     it("3 permission_request avec progression intercalée -> reste waiting (3)", () => {
-      expect(threePending()).toEqual(lifecycle("waiting", 1, 3));
+      expect(counts(threePending())).toEqual(lifecycle("waiting", 1, 3));
     });
 
     it("request_resolved un par un -> running seulement après le dernier", () => {
       let lc = threePending();
       lc = reduceTabLifecycle(lc, { kind: "request_resolved" });
-      expect(lc).toEqual(lifecycle("waiting", 1, 2));
+      expect(counts(lc)).toEqual(lifecycle("waiting", 1, 2));
       lc = reduceTabLifecycle(lc, { kind: "request_resolved" });
-      expect(lc).toEqual(lifecycle("waiting", 1, 1));
+      expect(counts(lc)).toEqual(lifecycle("waiting", 1, 1));
       lc = reduceTabLifecycle(lc, { kind: "request_resolved" });
-      expect(lc).toEqual(lifecycle("running", 1, 0));
+      expect(counts(lc)).toEqual(lifecycle("running", 1, 0));
+    });
+
+    it("request_cancelled (DEN-23) décrémente comme request_resolved, running après la dernière", () => {
+      const cancel = (requestId: string) =>
+        sidecar({ type: "request_cancelled" as const, requestId } as never);
+      let lc = reduceTabLifecycle(threePending(), cancel("r0"));
+      expect(counts(lc)).toEqual(lifecycle("waiting", 1, 2));
+      lc = reduceTabLifecycle(reduceTabLifecycle(lc, cancel("r1")), cancel("r2"));
+      expect(counts(lc)).toEqual(lifecycle("running", 1, 0));
+      expect(counts(reduceTabLifecycle(lc, cancel("r2")))).toEqual(lifecycle("running", 1, 0));
+    });
+
+    it("request_cancelled sur une demande déjà répondue ne décrémente pas deux fois", () => {
+      let lc = threePending();
+      lc = reduceTabLifecycle(lc, { kind: "request_resolved", requestId: "r0" });
+      expect(counts(lc)).toEqual(lifecycle("waiting", 1, 2));
+      lc = reduceTabLifecycle(lc, {
+        kind: "sidecar_message",
+        message: { type: "request_cancelled", requestId: "r0" } as never,
+      });
+      expect(counts(lc)).toEqual(lifecycle("waiting", 1, 2));
+    });
+
+    it("request_resolved avec un id inconnu est ignoré, sans id : repli sur le décrément", () => {
+      const lc = threePending();
+      expect(counts(reduceTabLifecycle(lc, { kind: "request_resolved", requestId: "zzz" }))).toEqual(
+        lifecycle("waiting", 1, 3),
+      );
+      expect(counts(reduceTabLifecycle(lc, { kind: "request_resolved" }))).toEqual(lifecycle("waiting", 1, 2));
     });
 
     it("done remet pendingRequests à 0", () => {
       const lc = reduceTabLifecycle(threePending(), sidecar(doneMsg));
-      expect(lc).toEqual(lifecycle("idle", 0, 0));
+      expect(counts(lc)).toEqual(lifecycle("idle", 0, 0));
     });
 
     it("request_resolved en running est ignoré", () => {
@@ -308,25 +344,25 @@ describe("reduceTabLifecycle", () => {
       lc = reduceTabLifecycle(lc, { kind: "request_resolved" });
       lc = reduceTabLifecycle(lc, sidecar(toolResultMsg));
       lc = reduceTabLifecycle(lc, sidecar(assistantMsg));
-      expect(lc).toEqual(lifecycle("waiting", 1, 2));
+      expect(counts(lc)).toEqual(lifecycle("waiting", 1, 2));
       lc = reduceTabLifecycle(lc, { kind: "request_resolved" });
       lc = reduceTabLifecycle(lc, sidecar(assistantMsg));
-      expect(lc).toEqual(lifecycle("waiting", 1, 1));
+      expect(counts(lc)).toEqual(lifecycle("waiting", 1, 1));
       lc = reduceTabLifecycle(lc, { kind: "request_resolved" });
-      expect(lc).toEqual(lifecycle("running", 1, 0));
+      expect(counts(lc)).toEqual(lifecycle("running", 1, 0));
     });
 
     it("prompt de suivi pendant waiting : request_resolved décrémente en running, pas de blocage ensuite", () => {
       let lc = reduceTabLifecycle(lifecycle("running", 1), sidecar(permissionMsg));
-      expect(lc).toEqual(lifecycle("waiting", 1, 1));
+      expect(counts(lc)).toEqual(lifecycle("waiting", 1, 1));
       lc = reduceTabLifecycle(lc, { kind: "prompt_submitted" });
-      expect(lc).toEqual(lifecycle("running", 2, 1));
+      expect(counts(lc)).toEqual(lifecycle("running", 2, 1));
       lc = reduceTabLifecycle(lc, { kind: "request_resolved" });
-      expect(lc).toEqual(lifecycle("running", 2, 0));
+      expect(counts(lc)).toEqual(lifecycle("running", 2, 0));
       lc = reduceTabLifecycle(lc, sidecar(permissionMsg));
-      expect(lc).toEqual(lifecycle("waiting", 2, 1));
+      expect(counts(lc)).toEqual(lifecycle("waiting", 2, 1));
       lc = reduceTabLifecycle(lc, { kind: "request_resolved" });
-      expect(lc).toEqual(lifecycle("running", 2, 0));
+      expect(counts(lc)).toEqual(lifecycle("running", 2, 0));
     });
 
     it("error et conversation_reset avec compteur > 0 remettent pendingRequests à 0", () => {

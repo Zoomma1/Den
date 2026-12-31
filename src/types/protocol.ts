@@ -320,6 +320,12 @@ export interface QuestionRequest {
   options?: string[];
 }
 
+/** Le sidecar a abandonné une demande en attente (abort du SDK) : l'UI doit la verrouiller et la décompter. */
+export interface RequestCancelled {
+  type: "request_cancelled";
+  requestId: string;
+}
+
 /** Métadonnées de session émises à l'initialisation du sidecar. */
 export interface SessionInfo {
   type: "session_info";
@@ -592,6 +598,7 @@ export type SidecarToUIMessage =
   | SubagentStep
   | PermissionRequest
   | QuestionRequest
+  | RequestCancelled
   | SessionInfo
   | Done
   | ErrorMessage
@@ -697,6 +704,12 @@ export function isQuestionRequest(
   msg: DenProtocolMessage,
 ): msg is QuestionRequest {
   return msg.type === "question_request";
+}
+
+export function isRequestCancelled(
+  msg: DenProtocolMessage,
+): msg is RequestCancelled {
+  return msg.type === "request_cancelled";
 }
 
 export function isSessionInfo(msg: DenProtocolMessage): msg is SessionInfo {

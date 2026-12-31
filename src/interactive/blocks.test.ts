@@ -169,6 +169,51 @@ describe("renderPermissionBlock", () => {
   });
 });
 
+describe("annulation des blocs (DEN-23)", () => {
+  it("permission : cancel verrouille les boutons, affiche Cancelled, un clic n'envoie rien", () => {
+    const el = content();
+    const sent: unknown[] = [];
+    const cancel = renderPermissionBlock(
+      el,
+      { type: "permission_request", requestId: "r1", toolName: "Bash", input: {} },
+      (r) => sent.push(r),
+    );
+    cancel();
+    el.querySelector<HTMLButtonElement>(".den-btn--allow")!.click();
+    expect(el.querySelector<HTMLButtonElement>(".den-btn--allow")!.disabled).toBe(true);
+    expect(el.textContent).toContain("Cancelled");
+    expect(sent).toEqual([]);
+  });
+
+  it("permission : cancel après réponse est un no-op", () => {
+    const el = content();
+    const cancel = renderPermissionBlock(
+      el,
+      { type: "permission_request", requestId: "r1", toolName: "Bash", input: {} },
+      () => {},
+    );
+    el.querySelector<HTMLButtonElement>(".den-btn--allow")!.click();
+    cancel();
+    expect(el.textContent).toContain("Allowed");
+    expect(el.textContent).not.toContain("Cancelled");
+  });
+
+  it("question : cancel verrouille options et champ libre", () => {
+    const el = content();
+    const sent: unknown[] = [];
+    const cancel = renderQuestionBlock(
+      el,
+      { type: "question_request", requestId: "r2", question: "?", options: ["A"] },
+      (r) => sent.push(r),
+    );
+    cancel();
+    el.querySelector<HTMLButtonElement>(".den-btn--option")!.click();
+    expect(el.querySelector<HTMLInputElement>(".den-decision-block__input")!.disabled).toBe(true);
+    expect(el.textContent).toContain("Cancelled");
+    expect(sent).toEqual([]);
+  });
+});
+
 describe("renderQuestionBlock", () => {
   const message: QuestionRequest = {
     type: "question_request",

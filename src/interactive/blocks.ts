@@ -50,7 +50,7 @@ export function renderPermissionBlock(
   content: HTMLElement,
   message: PermissionRequest,
   onRespond: (response: PermissionResponse) => void,
-): void {
+): () => void {
   content.classList.add("den-decision-block", "den-permission-block");
 
   const label = message.displayName ?? message.toolName;
@@ -242,6 +242,15 @@ export function renderPermissionBlock(
   content.append(title);
   if (description) content.append(description);
   content.append(pre, actions, status);
+
+  // Annulation côté sidecar : verrouille sans émettre de réponse (no-op si déjà réglé).
+  return () => {
+    if (settled) return;
+    settled = true;
+    lockAll();
+    status.hidden = false;
+    status.textContent = "⊘ Cancelled";
+  };
 }
 
 /**
@@ -254,7 +263,7 @@ export function renderQuestionBlock(
   content: HTMLElement,
   message: QuestionRequest,
   onRespond: (response: QuestionResponse) => void,
-): void {
+): () => void {
   content.classList.add("den-decision-block", "den-question-block");
 
   const title = document.createElement("p");
@@ -325,4 +334,12 @@ export function renderQuestionBlock(
 
   form.append(input, submitBtn);
   content.append(form, status);
+
+  return () => {
+    if (settled) return;
+    settled = true;
+    for (const lock of lockers) lock();
+    status.hidden = false;
+    status.textContent = "⊘ Cancelled";
+  };
 }

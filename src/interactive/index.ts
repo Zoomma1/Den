@@ -20,8 +20,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { DenContext } from "../core/registry";
 import {
+  isConversationReset,
+  isDone,
+  isErrorMessage,
   isPermissionRequest,
   isQuestionRequest,
+  isRequestCancelled,
   type CustomBlock,
   type PermissionResponse,
   type QuestionResponse,
@@ -42,10 +46,28 @@ async function sendToSidecar(
 ): Promise<void> {
   try {
     await invoke("sidecar_send", { tabId, message: JSON.stringify(response) });
+    cancellers.delete(`${tabId}:${response.requestId}`);
     // Le lifecycle (module tabs) décompte les demandes en attente via cet événement.
-    window.dispatchEvent(new CustomEvent("den:request-answered", { detail: { tabId } }));
+    window.dispatchEvent(new CustomEvent("den:request-answered", { detail: { tabId, requestId: response.requestId } }));
   } catch (err) {
     console.error(`Den: échec d'envoi de la réponse (tab ${tabId})`, err);
+  }
+}
+
+/** Verrous des blocs en attente, par `tabId:requestId`, pour les annuler sur `request_cancelled`. */
+const cancellers = new Map<string, () => void>();
+
+/** Nombre de verrous encore retenus pour un tab (tests). */
+export function cancellersCount(tabId: string): number {
+  return [...cancellers.keys()].filter((k) => k.startsWith(`${tabId}:`)).length;
+}
+
+/** Verrouille les blocs encore ouverts du tab puis oublie leurs verrous. */
+function purgeCancellers(tabId: string): void {
+  for (const [key, cancel] of [...cancellers]) {
+    if (!key.startsWith(`${tabId}:`)) continue;
+    cancellers.delete(key);
+    cancel();
   }
 }
 
@@ -54,6 +76,23 @@ function onSessionMessage(event: Event): void {
   if (!detail) return;
   const { tabId, message } = detail;
 
+  // Fin de tour ou erreur fatale : plus aucune demande ne peut être honorée, les blocs ouverts ne doivent plus être cliquables.
+  if (
+    isConversationReset(message) ||
+    isDone(message) ||
+    (isErrorMessage(message) && message.recoverable !== true)
+  ) {
+    purgeCancellers(tabId);
+    return;
+  }
+
+  if (isRequestCancelled(message)) {
+    const key = `${tabId}:${message.requestId}`;
+    cancellers.get(key)?.();
+    cancellers.delete(key);
+    return;
+  }
+
   if (isPermissionRequest(message)) {
     const block: CustomBlock = {
       id: message.requestId,
@@ -61,9 +100,10 @@ function onSessionMessage(event: Event): void {
       payload: message,
     };
     const content = mountCustomBlock(tabId, block);
-    renderPermissionBlock(content, message, (response) => {
+    const cancel = renderPermissionBlock(content, message, (response) => {
       void sendToSidecar(tabId, response);
     });
+    cancellers.set(`${tabId}:${message.requestId}`, cancel);
     return;
   }
 
@@ -74,13 +114,18 @@ function onSessionMessage(event: Event): void {
       payload: message,
     };
     const content = mountCustomBlock(tabId, block);
-    renderQuestionBlock(content, message, (response) => {
+    const cancel = renderQuestionBlock(content, message, (response) => {
       void sendToSidecar(tabId, response);
     });
+    cancellers.set(`${tabId}:${message.requestId}`, cancel);
     return;
   }
 }
 
 export function init(_ctx: DenContext): void {
   window.addEventListener("den:session-message", onSessionMessage);
+  window.addEventListener("den:session-closed", (event) => {
+    const tabId = (event as CustomEvent<{ tabId?: string }>).detail?.tabId;
+    if (tabId) purgeCancellers(tabId);
+  });
 }

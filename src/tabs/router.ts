@@ -21,6 +21,7 @@ import {
   isModsUnavailable,
   isPermissionRequest,
   isQuestionRequest,
+  isRequestCancelled,
   isSessionInfo,
   isSubagentReport,
   isSubagentStep,
@@ -76,10 +77,10 @@ export class TabRouter {
     entry.lifecycle = reduceTabLifecycle(entry.lifecycle, { kind: "prompt_submitted" });
   }
 
-  markRequestResolved(tabId: string): void {
+  markRequestResolved(tabId: string, requestId?: string): void {
     const entry = this.tabs.get(tabId);
     if (!entry) return;
-    entry.lifecycle = reduceTabLifecycle(entry.lifecycle, { kind: "request_resolved" });
+    entry.lifecycle = reduceTabLifecycle(entry.lifecycle, { kind: "request_resolved", requestId });
   }
 
   closeTab(tabId: string): void {
@@ -144,6 +145,7 @@ function parseSidecarMessage(line: string): SidecarToUIMessage | null {
     isSubagentStep(candidate) ||
     isPermissionRequest(candidate) ||
     isQuestionRequest(candidate) ||
+    isRequestCancelled(candidate) ||
     isSessionInfo(candidate) ||
     isDone(candidate) ||
     isErrorMessage(candidate) ||
