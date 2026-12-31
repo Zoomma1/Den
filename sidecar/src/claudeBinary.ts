@@ -82,3 +82,23 @@ export async function resolveClaudeBinary(
   }
   return { ok: true, path, version };
 }
+
+export type ClaudeLaunchPlan =
+  | { kind: "system"; path: string }
+  | { kind: "sdk_fallback"; reason: string }
+  | { kind: "fatal"; message: string };
+
+/** Décide du lancement : sans claude utilisable, le repli SDK n'existe qu'en dev (le binaire compilé n'embarque pas le CLI). */
+export function claudeLaunchPlan(resolved: ResolvedClaude, sdkFallbackAvailable: boolean): ClaudeLaunchPlan {
+  if (resolved.ok) return { kind: "system", path: resolved.path };
+  if (sdkFallbackAvailable) return { kind: "sdk_fallback", reason: resolved.reason };
+  return {
+    kind: "fatal",
+    message: `Claude Code introuvable ou trop ancien — installe Claude Code ≥ ${MIN_CLAUDE_VERSION} (${resolved.reason})`,
+  };
+}
+
+/** Garde-fou indépendant du build : retire la clé API (facturation API au lieu de l'abonnement). */
+export function scrubApiKey(env: NodeJS.ProcessEnv): void {
+  delete env.ANTHROPIC_API_KEY;
+}

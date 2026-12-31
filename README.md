@@ -28,9 +28,11 @@ npm install
 # run in development
 npm run tauri dev
 
-# build the app bundle
-npm run tauri build
+# build the app bundle (Den.app only)
+npm run build:app
 ```
+
+The sidecar is compiled with Bun (`bun` required) and embedded in the app. The system `claude` CLI is required at runtime (minimum version: `MIN_CLAUDE_VERSION` in `sidecar/src/claudeBinary.ts`). `build:app` detects the macOS platform (arm64/x64) and checks that `bun` is installed. `externalBin` lives in `src-tauri/tauri.bundle.conf.json` (otherwise `cargo test` would require the binary), so a plain `tauri build` produces an app without sidecar.
 
 The bundle is written to `src-tauri/target/release/bundle/macos/Den.app`.
 

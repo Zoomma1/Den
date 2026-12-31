@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -74,29 +74,36 @@ fn apply_login_path(command: &mut Command, path: Option<&str>) {
     }
 }
 
-/// Résout la commande de spawn du sidecar Node.
+/// Chemin du sidecar embarqué : `den-sidecar` à côté de l'exécutable (Tauri retire le suffixe de triple au bundle).
+fn bundled_sidecar_path(current_exe: &Path) -> Option<PathBuf> {
+    current_exe.parent().map(|dir| dir.join("den-sidecar"))
+}
+
+#[derive(Debug, PartialEq)]
+enum ProgramChoice {
+    Bundled,
+    DevTsx,
+    Unavailable,
+}
+
+/// Le binaire embarqué prime quel que soit le profil ; sinon tsx en debug seulement.
+fn choose_program(bundled_exists: bool, is_debug: bool) -> ProgramChoice {
+    if bundled_exists {
+        ProgramChoice::Bundled
+    } else if is_debug {
+        ProgramChoice::DevTsx
+    } else {
+        ProgramChoice::Unavailable
+    }
+}
+
+/// Dev : `<repo>/sidecar/node_modules/.bin/tsx <repo>/sidecar/src/main.ts`.
 ///
-/// En dev : `npx tsx <repo>/sidecar/src/main.ts`, exécuté avec `cwd` = le
-/// cwd de session demandé (paramètre `cwd` de `sidecar_spawn`).
-///
-/// `<repo>` est résolu via `CARGO_MANIFEST_DIR` (constante de compilation,
-/// toujours égale à `src-tauri/` — cf. Cargo.toml — indépendamment du cwd
-/// d'exécution du binaire), et PAS via le cwd courant du process : celui
-/// qu'on passe à `Command::current_dir` ci-dessous est celui de la
-/// SESSION (un dossier utilisateur arbitraire, potentiellement sans aucun
-/// rapport avec ce repo). Un `npx tsx` lancé avec ce cwd ne retrouverait
-/// jamais le `tsx` installé localement dans `sidecar/node_modules` — npx
-/// résout ses binaires locaux en remontant depuis son PROPRE cwd, pas
-/// depuis le chemin du fichier à exécuter. On invoque donc directement le
-/// binaire `tsx` par son chemin absolu : équivalent fonctionnel de
-/// `npx tsx <repo>/sidecar/src/main.ts` lancé depuis la racine du repo,
-/// mais indépendant du cwd de session.
-///
-/// Limitation connue (dev uniquement, documentée) : en build packagé il
-/// n'y a pas de `sidecar/node_modules` à côté du binaire — packager le
-/// sidecar en exécutable autonome (sidecar bundling `tauri.conf.json`) est
-/// hors scope de ce lot.
-fn resolve_sidecar_command(cwd: &str) -> Result<Command, String> {
+/// `<repo>` vient de `CARGO_MANIFEST_DIR` (constante de compilation, égale à
+/// `src-tauri/`), pas du cwd : celui de la SESSION est un dossier arbitraire
+/// où `npx tsx` ne retrouverait pas le `tsx` local. D'où le chemin absolu.
+#[cfg(debug_assertions)]
+fn dev_tsx_program() -> Result<Command, String> {
     let src_tauri_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = src_tauri_dir.parent().ok_or_else(|| {
         "CARGO_MANIFEST_DIR (src-tauri/) sans dossier parent — layout de repo inattendu".to_string()
@@ -111,6 +118,33 @@ fn resolve_sidecar_command(cwd: &str) -> Result<Command, String> {
 
     let mut command = Command::new(tsx_bin);
     command.arg(sidecar_entry);
+    Ok(command)
+}
+
+/// Inatteignable en release : `choose_program` n'y renvoie jamais `DevTsx`.
+#[cfg(not(debug_assertions))]
+fn dev_tsx_program() -> Result<Command, String> {
+    Err("repli tsx indisponible hors profil debug".to_string())
+}
+
+/// Programme du sidecar : binaire embarqué (`bun build --compile`, via `externalBin`) s'il existe, sinon tsx en dev.
+fn sidecar_program() -> Result<Command, String> {
+    let bundled = std::env::current_exe()
+        .ok()
+        .and_then(|exe| bundled_sidecar_path(&exe))
+        .filter(|path| path.exists());
+    match (choose_program(bundled.is_some(), cfg!(debug_assertions)), bundled) {
+        (ProgramChoice::Bundled, Some(path)) => Ok(Command::new(path)),
+        (ProgramChoice::DevTsx, _) => dev_tsx_program(),
+        _ => Err("sidecar embarqué introuvable — build via `npm run build:app`, pas `tauri build`".to_string()),
+    }
+}
+
+/// Résout la commande de spawn du sidecar, exécutée avec `cwd` = le cwd de
+/// session demandé. Le programme est choisi à l'exécution (cf. `sidecar_program`) ;
+/// le tronc commun (cwd, env, stdio) est partagé.
+fn resolve_sidecar_command(cwd: &str) -> Result<Command, String> {
+    let mut command = sidecar_program()?;
     command.current_dir(cwd);
 
     // JAMAIS de clé API dans l'env de ce process — l'auth passe par
@@ -132,7 +166,7 @@ fn resolve_sidecar_command(cwd: &str) -> Result<Command, String> {
 /// escalade de `sidecar_kill`), le wrapper exclu. Parcours de l'arbre via
 /// `pgrep -P` — PAS `ps -ppid`, qui n'existe pas sur macOS (BSD ps :
 /// "Invalid process id"). Récursif car l'arbre réel a ≥3 niveaux sous le
-/// wrapper (tsx -> node main.ts -> CLI claude -> bash éventuels) : ne tuer
+/// wrapper (dev : tsx -> node main.ts -> CLI claude -> bash éventuels ; release : binaire sidecar -> CLI claude -> bash éventuels) : ne tuer
 /// que les enfants directs orphelinerait le CLI. macOS ne permet pas
 /// d'énumérer par marqueur d'env (l'env d'un process n'est pas lisible par
 /// `ps`) — la parenté, parent vivant, est la seule voie disponible, d'où
@@ -183,7 +217,7 @@ pub async fn sidecar_spawn(
     }
 
     // Marqueur d'identification de l'ARBRE sidecar (DEN-06) : hérité par
-    // tout descendant (tsx -> node main.ts -> CLI -> bash detached), il
+    // tout descendant (dev : tsx -> node main.ts -> CLI -> bash detached ; release : binaire -> CLI -> bash detached), il
     // permet de découvrir/compter les arbres via `ps -E`. Découverte
     // uniquement — tout kill reste gardé PID par PID après vérification.
     let marker = format!(
@@ -196,9 +230,10 @@ pub async fn sidecar_spawn(
     command.env("DEN_SIDECAR", &marker);
 
     // PID du process Rust, pour le watchdog de `sidecar/src/main.ts`
-    // (DEN-06) : `process.ppid` là-bas ne voit que le wrapper tsx (main.ts
-    // tourne dans un node FILS du wrapper), jamais ce process — un crash de
-    // l'app laisserait le tsx orphelin vivant et le ppid du node inchangé.
+    // (DEN-06) : en dev `process.ppid` là-bas ne voit que le wrapper tsx
+    // (main.ts tourne dans un node FILS du wrapper), jamais ce process — un
+    // crash de l'app laisserait le tsx orphelin vivant et le ppid du node
+    // inchangé (en release : binaire -> CLI, pas de wrapper).
     // Le sidecar sonde donc directement la vie de CE pid (`kill(pid, 0)`).
     command.env("DEN_PARENT_PID", std::process::id().to_string());
 
@@ -448,6 +483,23 @@ mod tests {
     fn resolved_sidecar_command_never_carries_api_key() {
         let command = resolve_sidecar_command("/tmp").unwrap();
         assert_eq!(env_of(&command, "ANTHROPIC_API_KEY"), Some(None));
+    }
+
+    #[test]
+    fn bundled_sidecar_path_is_next_to_exe() {
+        assert_eq!(
+            bundled_sidecar_path(Path::new("/Applications/Den.app/Contents/MacOS/den")),
+            Some(PathBuf::from("/Applications/Den.app/Contents/MacOS/den-sidecar"))
+        );
+        assert_eq!(bundled_sidecar_path(Path::new("/")), None);
+    }
+
+    #[test]
+    fn choose_program_prefers_bundled_then_dev_tsx() {
+        assert_eq!(choose_program(true, true), ProgramChoice::Bundled);
+        assert_eq!(choose_program(true, false), ProgramChoice::Bundled);
+        assert_eq!(choose_program(false, true), ProgramChoice::DevTsx);
+        assert_eq!(choose_program(false, false), ProgramChoice::Unavailable);
     }
 
     #[test]

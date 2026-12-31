@@ -30,6 +30,9 @@ sidecar/dist
 # Rust / Tauri
 src-tauri/target
 src-tauri/gen/schemas
+src-tauri/binaries/
+# Temporaires de `bun build --compile` (63 Mo, laissés dans le cwd)
+sidecar/.*.bun-build
 
 # Workspace utilisateur (projets, layout) en dev — jamais versionné. Ancré à
 # la racine : un fixture nommé workspace.json ailleurs dans l'arbre reste
@@ -42,3 +45,4 @@ src-tauri/gen/schemas
 
 # Worktrees des fleets /implement-feature
 .claude/worktrees/
+.claude/workflows/

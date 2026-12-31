@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/den-sidecar"]
+  },
+  "build": {
+    "beforeBuildCommand": "npm run build && npm --prefix sidecar run build:bin"
+  }
+}
