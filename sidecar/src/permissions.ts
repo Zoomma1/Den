@@ -204,6 +204,7 @@ export class PermissionBroker {
     for (const [requestId, pending] of this.pending) {
       this.pending.delete(requestId);
       pending.resolve({ behavior: "deny", message: reason, interrupt: true });
+      this.notifyCancelled(requestId);
     }
   }
 
@@ -277,5 +278,15 @@ export class PermissionBroker {
       message: SESSION_INTERRUPTED_MESSAGE,
       interrupt: true,
     });
+    this.notifyCancelled(requestId);
+  }
+
+  /** Sans ce message l'UI garde le compteur haut et des blocs cliquables ; un send qui lève (EPIPE) ne doit pas bloquer le deny déjà résolu. */
+  private notifyCancelled(requestId: string): void {
+    try {
+      this.send({ type: "request_cancelled", requestId });
+    } catch {
+      // stdin fermé : plus personne à notifier.
+    }
   }
 }
